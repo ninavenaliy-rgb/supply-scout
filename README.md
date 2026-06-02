@@ -1,36 +1,60 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# SupplyScout
 
-## Getting Started
+AI-агент поиска и сравнения поставщиков продуктов питания в России.
 
-First, run the development server:
+## Быстрый старт
 
 ```bash
+npm install
+cp .env.example .env.local
+# Добавьте ключи в .env.local (см. ниже)
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Открыть: http://localhost:3000
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Без ключей приложение работает в **демо-режиме** с тестовыми данными (бейдж «демо-данные»).
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Ключи
 
-## Learn More
+| Переменная | Назначение | Обязательно |
+|---|---|---|
+| `AI_GATEWAY_API_KEY` | Vercel AI Gateway (Claude) | Да, для AI |
+| `EXA_API_KEY` | Реальный веб-поиск | Нет (→ демо) |
+| `FIRECRAWL_API_KEY` | Глубокий парсинг сайтов | Нет |
 
-To learn more about Next.js, take a look at the following resources:
+Vercel: `vercel env pull .env.local` — получит VERCEL_OIDC_TOKEN автоматически.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Пайплайн
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```
+Запрос → understand (Sonnet) → expand (Haiku) → search (параллельно, кэш)
+       → extract (Haiku) → dedupe → score → recommend (Sonnet) → SSE → UI
+```
 
-## Deploy on Vercel
+## Обоснование формата
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Рынок food-поставщиков фрагментирован, единой базы нет. Агент собирает данные из открытых источников за минуты вместо часов ручного поиска. Каждое поле привязано к источнику — исключает выдуманных поставщиков и даёт проверяемость. Сравнительная таблица и экспорт CSV делают сервис применимым в реальном процессе закупки.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Демо-запросы
+
+1. `упаковка для кофе, Москва, нужны ЕАС сертификаты`
+2. `ингредиенты для выпечки оптом, Санкт-Петербург`
+3. `специи и пряности, Краснодар, от 100 кг`
+4. `крафтовая биоразлагаемая упаковка, вся Россия`
+
+## Стек
+
+- Next.js 16 App Router + TypeScript
+- Vercel AI SDK v6 (generateText + Output.object)
+- Модели: anthropic/claude-sonnet-4.6 + anthropic/claude-haiku-4.5
+- Exa Search (fallback: MockProvider с 10 поставщиками)
+- Tailwind CSS + shadcn/ui dark mode + Zod
+
+## Деплой
+
+```bash
+vercel deploy
+vercel env add AI_GATEWAY_API_KEY
+vercel env add EXA_API_KEY
+```

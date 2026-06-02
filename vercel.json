@@ -1,0 +1,6 @@
+{
+  "functions": {
+    "app/api/search/route.ts": { "maxDuration": 120 },
+    "app/api/letter/route.ts": { "maxDuration": 30 }
+  }
+}

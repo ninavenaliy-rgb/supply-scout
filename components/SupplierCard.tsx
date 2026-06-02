@@ -1,0 +1,187 @@
+'use client'
+import { useState } from 'react'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  ExternalLink, Phone, Mail, MessageCircle,
+  Package, DollarSign, Award, Truck, Star,
+} from 'lucide-react'
+import type { Supplier, Field } from '@/lib/types'
+import LetterDialog from './LetterDialog'
+
+interface FieldRowProps {
+  field: Field<unknown>
+  label: string
+  icon: React.ReactNode
+}
+
+function FieldRow({ field, label, icon }: FieldRowProps) {
+  const isEmpty = field.value === null || field.value === undefined
+  const displayValue = isEmpty
+    ? null
+    : Array.isArray(field.value)
+      ? (field.value as string[]).join(', ')
+      : String(field.value)
+
+  return (
+    <div className="flex items-start gap-1.5 text-sm min-w-0">
+      <span className={`mt-0.5 flex-shrink-0 ${isEmpty ? 'text-muted-foreground/30' : 'text-muted-foreground'}`}>
+        {icon}
+      </span>
+      <div className="flex-1 min-w-0 truncate">
+        <span className="text-xs text-muted-foreground">{label}:</span>
+        {isEmpty ? (
+          <span className="ml-1 text-muted-foreground/35 italic text-xs">не найдено</span>
+        ) : (
+          <>
+            <span className="ml-1 text-foreground truncate">{displayValue}</span>
+            {field.confidence === 1 && (
+              <span className="ml-1 text-muted-foreground/40 text-xs">~</span>
+            )}
+            {field.sourceUrl && (
+              <a
+                href={field.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ml-1 inline-flex items-center text-muted-foreground/40 hover:text-primary transition-colors"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+interface Props {
+  supplier: Supplier
+  isShortlisted: boolean
+  onToggleShortlist: () => void
+  query: string
+}
+
+export default function SupplierCard({ supplier, isShortlisted, onToggleShortlist, query }: Props) {
+  const [showLetter, setShowLetter] = useState(false)
+
+  const completenessColor =
+    supplier.completeness >= 70
+      ? 'text-green-400'
+      : supplier.completeness >= 40
+        ? 'text-yellow-400'
+        : 'text-muted-foreground'
+
+  const trustColor =
+    supplier.trust >= 60
+      ? 'text-green-400'
+      : supplier.trust >= 30
+        ? 'text-yellow-400'
+        : 'text-muted-foreground'
+
+  return (
+    <>
+      <Card className={`transition-colors ${isShortlisted ? 'border-primary/40 bg-primary/5' : ''}`}>
+        <CardHeader className="pb-3 pt-4 px-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3 flex-1 min-w-0">
+              <Checkbox
+                checked={isShortlisted}
+                onCheckedChange={onToggleShortlist}
+                className="mt-0.5 flex-shrink-0"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-medium">
+                    {supplier.name.value ?? 'Без названия'}
+                    {supplier.name.sourceUrl && (
+                      <a
+                        href={supplier.name.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ml-1 text-muted-foreground/40 hover:text-primary"
+                      >
+                        <ExternalLink className="h-3 w-3 inline" />
+                      </a>
+                    )}
+                  </h3>
+                  {supplier.recommendation && (
+                    <Badge className="text-xs bg-amber-500/20 text-amber-400 border-amber-400/30">
+                      <Star className="h-3 w-3 mr-1" />
+                      Рекомендован
+                    </Badge>
+                  )}
+                </div>
+                {supplier.region.value && (
+                  <p className="text-xs text-muted-foreground mt-0.5">{supplier.region.value}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 flex-shrink-0">
+              <div className="text-right">
+                <div className="text-xs text-muted-foreground">Полнота</div>
+                <div className={`text-sm font-medium tabular-nums ${completenessColor}`}>
+                  {supplier.completeness}%
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-xs text-muted-foreground">Доверие</div>
+                <div className={`text-sm font-medium tabular-nums ${trustColor}`}>
+                  {supplier.trust}%
+                </div>
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="px-5 pb-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4">
+            <FieldRow field={supplier.contacts.phone} label="Телефон" icon={<Phone className="h-3.5 w-3.5" />} />
+            <FieldRow field={supplier.contacts.email} label="Email" icon={<Mail className="h-3.5 w-3.5" />} />
+            <FieldRow field={supplier.moq} label="МОЗ" icon={<Package className="h-3.5 w-3.5" />} />
+            <FieldRow field={supplier.price} label="Цена" icon={<DollarSign className="h-3.5 w-3.5" />} />
+            <FieldRow field={supplier.certifications} label="Сертификаты" icon={<Award className="h-3.5 w-3.5" />} />
+            <FieldRow field={supplier.delivery} label="Доставка" icon={<Truck className="h-3.5 w-3.5" />} />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div className="flex gap-1 flex-wrap">
+              {supplier.sources.slice(0, 3).map((s) => {
+                let hostname = s.url
+                try { hostname = new URL(s.url).hostname.replace('www.', '') } catch {}
+                return (
+                  <a
+                    key={s.url}
+                    href={s.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={s.title}
+                    className="text-xs text-muted-foreground/40 hover:text-primary border border-border/30 rounded px-2 py-0.5 hover:border-border transition-colors truncate max-w-[130px]"
+                  >
+                    {hostname}
+                  </a>
+                )
+              })}
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowLetter(true)}
+              className="text-xs h-7 flex-shrink-0"
+            >
+              <Mail className="h-3 w-3 mr-1.5" />
+              Написать письмо
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {showLetter && (
+        <LetterDialog supplier={supplier} query={query} onClose={() => setShowLetter(false)} />
+      )}
+    </>
+  )
+}
