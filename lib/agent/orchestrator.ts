@@ -155,23 +155,27 @@ ${doc.text.slice(0, 6000)}`,
     })
     acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'haiku')
 
+    // Sanitize: model sometimes returns the string "null" instead of actual null
+    const sanitize = (f: { value: string | null; sourceUrl: string | null; confidence: 0|1|2 }) =>
+      f.value === 'null' || f.value === '' ? { ...f, value: null, confidence: 0 as const } : f
+
     const output = result.output
     const supplier: Supplier = {
       id: uuidv4(),
-      name: output.name,
-      category: output.category,
-      region: output.region,
+      name: sanitize(output.name),
+      category: sanitize(output.category),
+      region: sanitize(output.region),
       website: { value: doc.url, sourceUrl: doc.url, confidence: 2 },
       contacts: {
-        phone: output.phone,
-        email: output.email,
-        messenger: output.messenger,
+        phone: sanitize(output.phone),
+        email: sanitize(output.email),
+        messenger: sanitize(output.messenger),
       },
-      moq: output.moq,
-      price: output.price,
+      moq: sanitize(output.moq),
+      price: sanitize(output.price),
       certifications: output.certifications,
-      delivery: output.delivery,
-      notes: output.notes,
+      delivery: sanitize(output.delivery),
+      notes: sanitize(output.notes),
       completeness: 0,
       trust: 0,
       recommendation: null,
