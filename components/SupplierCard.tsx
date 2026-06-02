@@ -57,7 +57,10 @@ function FieldRow({ field, label, icon, type = 'default' }: FieldRowProps) {
               <span className="ml-1 text-foreground truncate">{displayValue}</span>
             )}
             {field.confidence === 1 && (
-              <span className="ml-1 text-muted-foreground/40 text-xs">~</span>
+              <span className="ml-1 text-muted-foreground/40 text-xs" title="Выведено косвенно">~</span>
+            )}
+            {field.confidence === 0 && (
+              <span className="ml-1 text-yellow-500/60 text-xs" title="Достоверность не подтверждена">⚠</span>
             )}
             {field.sourceUrl && (
               <a

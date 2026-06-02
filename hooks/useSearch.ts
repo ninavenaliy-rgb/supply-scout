@@ -69,13 +69,21 @@ export function useSearch(): SearchState & SearchActions {
         return
       }
 
-      const reader = response.body!.getReader()
+      if (!response.body) {
+        setState(s => ({ ...s, error: 'Пустой ответ сервера', isLoading: false }))
+        return
+      }
+      const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
 
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          // Guard: if server closed stream without emitting 'done', stop spinner
+          setState(s => s.isLoading ? { ...s, isLoading: false } : s)
+          break
+        }
 
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split('\n')

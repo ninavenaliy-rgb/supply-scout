@@ -2,6 +2,7 @@ import type { Supplier } from './types'
 
 // Encode shortlisted supplier IDs + query into a shareable URL
 export function buildShareUrl(suppliers: Supplier[], query: string): string {
+  if (typeof window === 'undefined') return ''
   const payload = {
     q: query,
     s: suppliers.map(s => ({

@@ -51,7 +51,8 @@ export async function POST(req: NextRequest) {
       inn: top.i,
       ogrn: top.o,
       address: top.a ?? null,
-      active: !top.e || top.e === 'действующее',
+      // ФНС: field 'e' is empty/absent for active companies; liquidated ones have a non-empty value
+      active: !top.e,
     })
   } catch (err) {
     console.error('[/api/egrul]', err)

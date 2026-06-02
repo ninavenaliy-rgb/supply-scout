@@ -2,38 +2,31 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { Supplier } from '@/lib/types'
 
+// Mirror the field lists from lib/types.ts to stay in sync with actual scores
+const COMPLETENESS_FIELDS: Array<{ label: string; get: (s: Supplier) => { value: unknown } }> = [
+  { label: 'Название',     get: s => s.name },
+  { label: 'Категория',    get: s => s.category },
+  { label: 'Регион',       get: s => s.region },
+  { label: 'Сайт',         get: s => s.website },
+  { label: 'Телефон',      get: s => s.contacts.phone },
+  { label: 'Email',        get: s => s.contacts.email },
+  { label: 'МОЗ',          get: s => s.moq },
+  { label: 'Цена',         get: s => s.price },
+  { label: 'Сертификаты',  get: s => s.certifications },
+  { label: 'Доставка',     get: s => s.delivery },
+]
+
+const TRUST_FIELDS: Array<{ label: string; get: (s: Supplier) => { value: unknown; confidence: 0|1|2 } }> = [
+  { label: 'Название',     get: s => s.name },
+  { label: 'Сайт',         get: s => s.website },
+  { label: 'Телефон',      get: s => s.contacts.phone },
+  { label: 'Email',        get: s => s.contacts.email },
+  { label: 'Сертификаты',  get: s => s.certifications },
+]
+
 interface Props {
   supplier: Supplier
   type: 'completeness' | 'trust'
-}
-
-function getCompletenessBreakdown(s: Supplier): string[] {
-  const lines: string[] = []
-  const check = (label: string, val: unknown) =>
-    lines.push(`${val !== null && val !== undefined ? '✓' : '○'} ${label}`)
-
-  check('Название', s.name.value)
-  check('Категория', s.category.value)
-  check('Регион', s.region.value)
-  check('Сайт', s.website.value)
-  check('Телефон', s.contacts.phone.value)
-  check('Email', s.contacts.email.value)
-  check('МОЗ', s.moq.value)
-  check('Цена', s.price.value)
-  check('Сертификаты', s.certifications.value)
-  check('Доставка', s.delivery.value)
-  return lines
-}
-
-function getTrustBreakdown(s: Supplier): string[] {
-  const conf = (c: 0|1|2) => c === 2 ? '+20' : c === 1 ? '+10' : '+0'
-  return [
-    `${conf(s.name.confidence)} Название (confidence ${s.name.confidence})`,
-    `${conf(s.website.confidence)} Сайт (confidence ${s.website.confidence})`,
-    `${conf(s.contacts.phone.confidence)} Телефон (confidence ${s.contacts.phone.confidence})`,
-    `${conf(s.contacts.email.confidence)} Email (confidence ${s.contacts.email.confidence})`,
-    `${conf(s.certifications.confidence)} Сертификаты (confidence ${s.certifications.confidence})`,
-  ]
 }
 
 export default function TrustBadge({ supplier, type }: Props) {
@@ -43,13 +36,23 @@ export default function TrustBadge({ supplier, type }: Props) {
     : value >= 60 ? 'text-green-400' : value >= 30 ? 'text-yellow-400' : 'text-muted-foreground'
 
   const label = type === 'completeness' ? 'Полнота' : 'Доверие'
+
   const breakdown = type === 'completeness'
-    ? getCompletenessBreakdown(supplier)
-    : getTrustBreakdown(supplier)
+    ? COMPLETENESS_FIELDS.map(f => {
+        const field = f.get(supplier)
+        const filled = field.value !== null && field.value !== undefined
+        return `${filled ? '✓' : '○'} ${f.label}`
+      })
+    : TRUST_FIELDS.map(f => {
+        const field = f.get(supplier)
+        if (field.value === null || field.value === undefined) return `+0  ${f.label} (нет данных)`
+        const pts = field.confidence === 2 ? 20 : field.confidence === 1 ? 10 : 0
+        return `+${pts} ${f.label} (conf ${field.confidence})`
+      })
 
   const description = type === 'completeness'
-    ? '% заполненных полей из 10 ключевых'
-    : 'Уровень доверия на основе confidence-оценок'
+    ? `% ключевых полей заполнено (${COMPLETENESS_FIELDS.length} полей)`
+    : 'Сумма confidence-оценок по ключевым полям'
 
   return (
     <Tooltip>
@@ -66,9 +69,7 @@ export default function TrustBadge({ supplier, type }: Props) {
             <p key={i} className="text-xs font-mono">{line}</p>
           ))}
         </div>
-        <p className="text-xs font-medium border-t border-border/50 pt-1.5">
-          Итого: {value}%
-        </p>
+        <p className="text-xs font-medium border-t border-border/50 pt-1.5">Итого: {value}%</p>
       </TooltipContent>
     </Tooltip>
   )

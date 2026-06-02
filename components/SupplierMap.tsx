@@ -1,8 +1,7 @@
 'use client'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useCallback } from 'react'
 import type { Supplier } from '@/lib/types'
 
-// Russian city → [lat, lon] lookup
 const CITY_COORDS: Record<string, [number, number]> = {
   'москва': [55.7558, 37.6173],
   'санкт-петербург': [59.9311, 30.3609],
@@ -46,16 +45,16 @@ interface Props {
 export default function SupplierMap({ suppliers, onSelect }: Props) {
   const mapRef = useRef<HTMLDivElement>(null)
   const mapInstanceRef = useRef<import('leaflet').Map | null>(null)
+  const markersRef = useRef<import('leaflet').Marker[]>([])
+  // Keep onSelect in a ref so markers always call the latest version
+  const onSelectRef = useRef(onSelect)
+  useEffect(() => { onSelectRef.current = onSelect })
 
-  const mapped = suppliers
-    .map(s => ({ supplier: s, coords: getCoords(s.region.value) }))
-    .filter((x): x is { supplier: Supplier; coords: [number, number] } => x.coords !== null)
-
+  // Init map once
   useEffect(() => {
     if (!mapRef.current || mapInstanceRef.current) return
 
     import('leaflet').then(L => {
-      // Fix default marker icons
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       delete (L.Icon.Default.prototype as any)._getIconUrl
       L.Icon.Default.mergeOptions({
@@ -63,15 +62,34 @@ export default function SupplierMap({ suppliers, onSelect }: Props) {
         iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
         shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
       })
-
       const map = L.map(mapRef.current!).setView([62, 85], 3)
       mapInstanceRef.current = map
-
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap',
       }).addTo(map)
+    })
 
-      mapped.forEach(({ supplier, coords }) => {
+    return () => {
+      mapInstanceRef.current?.remove()
+      mapInstanceRef.current = null
+    }
+  }, [])
+
+  // Add markers reactively whenever suppliers change
+  useEffect(() => {
+    if (!mapInstanceRef.current) return
+
+    import('leaflet').then(L => {
+      const map = mapInstanceRef.current!
+
+      // Remove old markers
+      markersRef.current.forEach(m => m.remove())
+      markersRef.current = []
+
+      suppliers.forEach(supplier => {
+        const coords = getCoords(supplier.region.value)
+        if (!coords) return
+
         const popup = `
           <div style="min-width:180px">
             <strong>${supplier.name.value ?? 'Поставщик'}</strong><br/>
@@ -81,21 +99,19 @@ export default function SupplierMap({ suppliers, onSelect }: Props) {
             <a href="${supplier.website.value ?? '#'}" target="_blank" style="color:#3b82f6">Сайт →</a>
           </div>`
 
-        L.marker(coords)
+        const marker = L.marker(coords)
           .addTo(map)
           .bindPopup(popup)
-          .on('click', () => onSelect(supplier))
+          .on('click', () => onSelectRef.current(supplier))
+
+        markersRef.current.push(marker)
       })
     })
+  }, [suppliers]) // re-runs when new suppliers stream in
 
-    return () => {
-      mapInstanceRef.current?.remove()
-      mapInstanceRef.current = null
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  const mappedCount = suppliers.filter(s => getCoords(s.region.value) !== null).length
 
-  if (mapped.length === 0) {
+  if (suppliers.length > 0 && mappedCount === 0) {
     return (
       <div className="h-64 flex items-center justify-center border border-border rounded-lg text-sm text-muted-foreground">
         Нет поставщиков с определённым регионом
@@ -107,9 +123,11 @@ export default function SupplierMap({ suppliers, onSelect }: Props) {
     <div className="relative">
       <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
       <div ref={mapRef} className="h-72 rounded-lg border border-border z-0" />
-      <div className="absolute top-2 right-2 bg-card/90 text-xs text-muted-foreground px-2 py-1 rounded z-[999]">
-        {mapped.length} из {suppliers.length} на карте
-      </div>
+      {mappedCount > 0 && (
+        <div className="absolute top-2 right-2 bg-card/90 text-xs text-muted-foreground px-2 py-1 rounded z-[999]">
+          {mappedCount} из {suppliers.length} на карте
+        </div>
+      )}
     </div>
   )
 }

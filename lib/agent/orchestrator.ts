@@ -280,6 +280,9 @@ ${doc.text.slice(0, 4000)}`,
 }
 
 function mergeField<T>(a: Field<T>, b: Field<T>): Field<T> {
+  // Prefer the field with data over null, then prefer higher confidence
+  if (a.value !== null && b.value === null) return a
+  if (a.value === null && b.value !== null) return b
   return a.confidence >= b.confidence ? a : b
 }
 
