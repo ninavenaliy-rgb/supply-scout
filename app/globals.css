@@ -128,3 +128,10 @@
     @apply font-sans;
   }
 }
+@media print {
+  header, footer, .no-print { display: none !important; }
+  .print-only { display: block !important; }
+  body { background: white !important; color: black !important; }
+  .card, [class*="card"] { border: 1px solid #ddd !important; break-inside: avoid; }
+  a { color: inherit !important; text-decoration: none !important; }
+}

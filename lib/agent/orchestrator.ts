@@ -1,20 +1,35 @@
 import { generateText, Output } from 'ai'
+import { openai } from '@ai-sdk/openai'
 import { z } from 'zod'
 import { v4 as uuidv4 } from 'uuid'
 import type { Supplier, AgentEvent, Field } from '../types'
 import { computeCompleteness, computeTrust } from '../types'
 import type { SourceDoc } from '../providers/search'
 import { createSearchProvider } from '../providers/factory'
+import { ExaProvider } from '../providers/exa'
 import { cacheGet, cacheSet } from '../cache'
+import { estimateCost } from '../cost'
 
-// AI Gateway model strings — routes automatically via Vercel AI Gateway
-const SONNET = 'anthropic/claude-sonnet-4.6'
-const HAIKU = 'anthropic/claude-haiku-4.5'
+const SONNET = openai('gpt-4o')
+const HAIKU = openai('gpt-4o-mini')
 
 type Emit = (event: AgentEvent) => void
 
-async function understand(query: string) {
-  const { output } = await generateText({
+// Track cumulative token usage across the pipeline
+class CostAccumulator {
+  inputTokens = 0
+  outputTokens = 0
+  usd = 0
+
+  add(input: number, output: number, model: 'sonnet' | 'haiku') {
+    this.inputTokens += input
+    this.outputTokens += output
+    this.usd += estimateCost(input, output, model)
+  }
+}
+
+async function understand(query: string, acc: CostAccumulator) {
+  const result = await generateText({
     model: SONNET,
     output: Output.object({
       schema: z.object({
@@ -27,25 +42,33 @@ async function understand(query: string) {
 Запрос: "${query}"
 Отвечай на русском языке.`,
   })
-  return output
+  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'sonnet')
+  return result.output
 }
 
-async function expand(category: string, region: string, requirements: string[]): Promise<string[]> {
-  const { output } = await generateText({
+async function expand(category: string, region: string, requirements: string[], acc: CostAccumulator): Promise<string[]> {
+  const result = await generateText({
     model: HAIKU,
     output: Output.object({
       schema: z.object({
         queries: z.array(z.string()).min(4).max(6),
       }),
     }),
-    prompt: `Создай 4-6 поисковых запросов для поиска поставщиков в России.
+    prompt: `Создай 6 поисковых запросов для поиска поставщиков в России.
 Категория: ${category}
 Регион: ${region}
 Требования: ${requirements.join(', ')}
 
-Запросы на русском языке. Разнообразь: оптовые, производители, дистрибьюторы.`,
+Обязательно включи:
+- 2 запроса для общего поиска (оптовые поставщики, производители)
+- 2 запроса с ценами: "[категория] прайс-лист цены оптом [регион]", "[категория] цена за кг/шт оптом"
+- 1 запрос на каталог: "[категория] каталог продукции купить оптом"
+- 1 запрос с конкретными ценовыми ориентирами
+
+Все запросы на русском языке.`,
   })
-  return output.queries
+  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'haiku')
+  return result.output.queries
 }
 
 async function searchDocs(queries: string[], emit: Emit): Promise<SourceDoc[]> {
@@ -112,21 +135,27 @@ const ExtractionSchema = z.object({
   notes: FieldZ,
 })
 
-async function extractFromDoc(doc: SourceDoc, emit: Emit): Promise<Supplier | null> {
+async function extractFromDoc(doc: SourceDoc, emit: Emit, acc: CostAccumulator): Promise<Supplier | null> {
   emit({ type: 'status', message: `🔬 Извлекаю: ${doc.title.slice(0, 60)}` })
   try {
-    const { output } = await generateText({
+    const result = await generateText({
       model: HAIKU,
       output: Output.object({ schema: ExtractionSchema }),
-      prompt: `Извлеки данные о поставщике строго из переданного текста страницы. Для каждого поля верни { value, sourceUrl, confidence }. Ставь value: null, если факт не присутствует явно или косвенно — ничего не додумывай. confidence: 2 — факт прямо на странице, 1 — выводится косвенно, 0 — нет данных. sourceUrl всегда равен URL переданной страницы. Отвечай только JSON по схеме.
+      prompt: `Извлеки данные о поставщике строго из переданного текста страницы. Для каждого поля верни { value, sourceUrl, confidence }. Ставь value: null, если факт не присутствует явно или косвенно — ничего не додумывай. confidence: 2 — факт прямо на странице, 1 — выводится косвенно, 0 — нет данных. sourceUrl всегда равен URL переданной страницы.
+
+Контакты: ищи телефоны (+7, 8, (495) и т.п.), email (содержат @), мессенджеры (WhatsApp, Telegram).
+
+Цена (поле price): ищи ЛЮБОЕ упоминание стоимости — "от X руб", "X руб/кг", "X руб/шт", "X ₽", диапазоны "X-Y руб", "цена по запросу", "оптовая цена от X", "стоимость уточняйте". Если написано "цена по запросу" или "уточните цену" — это тоже значение, верни его. Не возвращай null если есть хоть намёк на стоимость.
 
 URL: ${doc.url}
 Заголовок: ${doc.title}
 
 Текст:
-${doc.text.slice(0, 4000)}`,
+${doc.text.slice(0, 6000)}`,
     })
+    acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'haiku')
 
+    const output = result.output
     const supplier: Supplier = {
       id: uuidv4(),
       name: output.name,
@@ -154,6 +183,100 @@ ${doc.text.slice(0, 4000)}`,
     emit({ type: 'status', message: `⚠️ Ошибка извлечения: ${String(err).slice(0, 60)}` })
     return null
   }
+}
+
+// Поиск прайс-листа/страницы с ценами
+async function enrichPrice(supplier: Supplier, emit: Emit): Promise<Supplier> {
+  const exaKey = process.env.EXA_API_KEY
+  if (!exaKey || !supplier.website.value || supplier.price.value) return supplier
+
+  try {
+    const exa = new ExaProvider(exaKey)
+    emit({ type: 'status', message: `💰 Ищу цены: ${supplier.name.value ?? supplier.website.value}` })
+    const docs = await exa.searchPrices(supplier.name.value ?? '', supplier.website.value)
+
+    for (const doc of docs) {
+      const { output } = await generateText({
+        model: HAIKU,
+        output: Output.object({
+          schema: z.object({ price: FieldZ }),
+        }),
+        prompt: `Найди любое упоминание цены или стоимости в тексте страницы поставщика.
+Принимай: "от X руб", "X руб/кг", "X ₽/шт", диапазоны, "цена по запросу", "стоимость уточняйте".
+sourceUrl = "${doc.url}". confidence: 2 если цифра явно указана, 1 если только "по запросу".
+Верни null только если о ценах вообще ничего нет.
+
+Текст:
+${doc.text.slice(0, 4000)}`,
+      })
+
+      if (output.price.value) {
+        return {
+          ...supplier,
+          price: mergeField(supplier.price, output.price),
+          sources: supplier.sources.some(s => s.url === doc.url)
+            ? supplier.sources
+            : [...supplier.sources, { url: doc.url, title: doc.title }],
+        }
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return supplier
+}
+
+// Дополнительный поиск страницы контактов поставщика
+async function enrichContacts(supplier: Supplier, emit: Emit): Promise<Supplier> {
+  const exaKey = process.env.EXA_API_KEY
+  if (!exaKey || !supplier.website.value) return supplier
+  if (supplier.contacts.phone.value && supplier.contacts.email.value) return supplier
+
+  try {
+    const exa = new ExaProvider(exaKey)
+    emit({ type: 'status', message: `📞 Ищу контакты: ${supplier.name.value ?? supplier.website.value}` })
+    const contactDocs = await exa.searchContacts(
+      supplier.name.value ?? '',
+      supplier.website.value
+    )
+
+    for (const doc of contactDocs) {
+      const { output } = await generateText({
+        model: HAIKU,
+        output: Output.object({
+          schema: z.object({
+            phone: FieldZ,
+            email: FieldZ,
+            messenger: FieldZ,
+          }),
+        }),
+        prompt: `Найди контактные данные компании в тексте страницы.
+Ищи: телефоны (+7, 8-800, (495) и т.п.), email-адреса (содержат @), мессенджеры (WhatsApp, Telegram, Viber).
+Верни null если не найдено. sourceUrl = "${doc.url}". confidence: 2 если явно указано.
+
+Текст:
+${doc.text.slice(0, 4000)}`,
+      })
+
+      supplier = {
+        ...supplier,
+        contacts: {
+          phone: mergeField(supplier.contacts.phone, output.phone),
+          email: mergeField(supplier.contacts.email, output.email),
+          messenger: mergeField(supplier.contacts.messenger, output.messenger),
+        },
+        sources: supplier.sources.some(s => s.url === doc.url)
+          ? supplier.sources
+          : [...supplier.sources, { url: doc.url, title: doc.title }],
+      }
+
+      if (supplier.contacts.phone.value && supplier.contacts.email.value) break
+    }
+  } catch {
+    // enrichment failures are non-fatal
+  }
+
+  return supplier
 }
 
 function mergeField<T>(a: Field<T>, b: Field<T>): Field<T> {
@@ -208,7 +331,8 @@ function scoreSuppliers(suppliers: Supplier[]): Supplier[] {
 async function buildRecommendation(
   suppliers: Supplier[],
   query: string,
-  emit: Emit
+  emit: Emit,
+  acc: CostAccumulator
 ): Promise<{ recommendation: string; suppliersWithRecs: Supplier[] }> {
   emit({ type: 'status', message: '🤖 Формирую рекомендацию...' })
 
@@ -222,7 +346,7 @@ async function buildRecommendation(
     trust: s.trust,
   }))
 
-  const { text } = await generateText({
+  const result = await generateText({
     model: SONNET,
     prompt: `Ты — эксперт по закупкам в пищевой промышленности России.
 
@@ -234,24 +358,26 @@ ${JSON.stringify(top, null, 2)}
 Дай рекомендацию: к кому обратиться первым и почему (3-5 предложений, на русском).
 Учти сертификаты, МОЗ, регион, полноту данных.`,
   })
+  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'sonnet')
 
   const suppliersWithRecs = suppliers.map((s, i) => ({
     ...s,
     recommendation: i === 0 ? '⭐ Рекомендуем обратиться первым' : null,
   }))
 
-  return { recommendation: text, suppliersWithRecs }
+  return { recommendation: result.text, suppliersWithRecs }
 }
 
 export async function runAgent(query: string, emit: Emit): Promise<void> {
   emit({ type: 'status', message: '🧠 Анализирую запрос...' })
+  const acc = new CostAccumulator()
 
   try {
-    const { category, region, requirements } = await understand(query)
+    const { category, region, requirements } = await understand(query, acc)
     emit({ type: 'status', message: `📋 Категория: ${category} · Регион: ${region}` })
 
     emit({ type: 'status', message: '🔄 Генерирую поисковые запросы...' })
-    const queries = await expand(category, region, requirements)
+    const queries = await expand(category, region, requirements, acc)
     emit({ type: 'status', message: `📝 ${queries.length} запросов сформировано` })
 
     const docs = await searchDocs(queries, emit)
@@ -262,7 +388,7 @@ export async function runAgent(query: string, emit: Emit): Promise<void> {
     }
 
     emit({ type: 'status', message: `🔬 Извлекаю данные из ${Math.min(docs.length, 6)} источников...` })
-    const extracted = await Promise.all(docs.slice(0, 6).map((doc) => extractFromDoc(doc, emit)))
+    const extracted = await Promise.all(docs.slice(0, 6).map((doc) => extractFromDoc(doc, emit, acc)))
     const valid = extracted.filter((s): s is Supplier => s !== null && s.name.value !== null)
 
     if (valid.length === 0) {
@@ -272,21 +398,30 @@ export async function runAgent(query: string, emit: Emit): Promise<void> {
 
     emit({ type: 'status', message: '🔗 Дедупликация и объединение...' })
     const deduped = dedupe(valid)
-    const scored = scoreSuppliers(deduped)
 
-    const { recommendation, suppliersWithRecs } = await buildRecommendation(scored, query, emit)
+    emit({ type: 'status', message: '📞 Обогащаю контактные данные...' })
+    const withContacts = await Promise.all(deduped.map(s => enrichContacts(s, emit)))
+
+    emit({ type: 'status', message: '💰 Ищу цены...' })
+    const enriched = await Promise.all(withContacts.map(s => enrichPrice(s, emit)))
+
+    const scored = scoreSuppliers(enriched)
+
+    const { recommendation, suppliersWithRecs } = await buildRecommendation(scored, query, emit, acc)
 
     for (const supplier of suppliersWithRecs) {
       emit({ type: 'supplier', supplier })
     }
 
     emit({ type: 'recommendation', text: recommendation })
+    emit({ type: 'cost', tokens: acc.inputTokens + acc.outputTokens, estimatedUsd: acc.usd })
     emit({
       type: 'status',
-      message: `✅ Готово — найдено ${suppliersWithRecs.length} поставщик${suppliersWithRecs.length === 1 ? '' : 'а'}`,
+      message: `✅ Готово — найдено ${suppliersWithRecs.length} поставщик${suppliersWithRecs.length === 1 ? '' : 'а'} · ~$${acc.usd.toFixed(4)}`,
     })
     emit({ type: 'done' })
   } catch (err) {
+    console.error('[runAgent]', err)
     emit({ type: 'error', message: `Ошибка агента: ${String(err)}` })
   }
 }

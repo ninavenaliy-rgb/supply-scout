@@ -1,22 +1,19 @@
+import { describe, it, expect } from 'vitest'
 import { computeCompleteness, computeTrust } from './types'
 import type { Supplier } from './types'
 
 const nullField = { value: null, sourceUrl: null, confidence: 0 as const }
-const field2 = (v: string) => ({ value: v, sourceUrl: 'https://example.com', confidence: 2 as const })
-const field1 = (v: string) => ({ value: v, sourceUrl: 'https://example.com', confidence: 1 as const })
+const f2 = (v: string) => ({ value: v, sourceUrl: 'https://example.com', confidence: 2 as const })
+const f1 = (v: string) => ({ value: v, sourceUrl: 'https://example.com', confidence: 1 as const })
 
-const supplier: Supplier = {
+const base: Supplier = {
   id: 'test-1',
-  name: field2('ООО Тест'),
-  category: field2('упаковка'),
+  name: f2('ООО Тест'),
+  category: f2('упаковка'),
   region: nullField,
-  website: field2('https://test.ru'),
-  contacts: {
-    phone: nullField,
-    email: field1('test@test.ru'),
-    messenger: nullField,
-  },
-  moq: field2('от 1000 шт'),
+  website: f2('https://test.ru'),
+  contacts: { phone: nullField, email: f1('test@test.ru'), messenger: nullField },
+  moq: f2('от 1000 шт'),
   price: nullField,
   certifications: nullField,
   delivery: nullField,
@@ -27,23 +24,47 @@ const supplier: Supplier = {
   sources: [{ url: 'https://test.ru', title: 'Test' }],
 }
 
-const completeness = computeCompleteness(supplier)
-const trust = computeTrust(supplier)
+describe('computeCompleteness', () => {
+  it('returns 0 for completely empty supplier', () => {
+    const empty: Supplier = { ...base, name: nullField, category: nullField, website: nullField, contacts: { phone: nullField, email: nullField, messenger: nullField }, moq: nullField }
+    expect(computeCompleteness(empty)).toBe(0)
+  })
 
-console.assert(completeness > 0, `completeness should be > 0, got ${completeness}`)
-console.assert(completeness === 50, `completeness should be 50 (5/10 fields), got ${completeness}`)
-console.assert(trust > 0, `trust should be > 0, got ${trust}`)
-console.assert(trust === 50, `trust should be 50 (name+website+email), got ${trust}`)
+  it('counts filled fields correctly (5/10 = 50%)', () => {
+    expect(computeCompleteness(base)).toBe(50)
+  })
 
-const full: Supplier = {
-  ...supplier,
-  region: field2('Москва'),
-  contacts: { phone: field2('+7 495 123-45-67'), email: field2('info@test.ru'), messenger: nullField },
-  price: field2('от 3 руб/шт'),
-  certifications: { value: ['ГОСТ Р 52903'], sourceUrl: 'https://test.ru', confidence: 2 },
-  delivery: field2('по РФ'),
-}
-const fullCompleteness = computeCompleteness(full)
-console.assert(fullCompleteness === 100, `full completeness should be 100, got ${fullCompleteness}`)
+  it('returns 100 for fully filled supplier', () => {
+    const full: Supplier = {
+      ...base,
+      region: f2('Москва'),
+      contacts: { phone: f2('+7 495 123-45-67'), email: f2('info@test.ru'), messenger: nullField },
+      price: f2('от 3 руб/шт'),
+      certifications: { value: ['ГОСТ Р 52903'], sourceUrl: 'https://test.ru', confidence: 2 },
+      delivery: f2('по РФ'),
+    }
+    expect(computeCompleteness(full)).toBe(100)
+  })
+})
 
-console.log(`✅ Types tests passed: completeness=${completeness}%, trust=${trust}%, fullCompleteness=${fullCompleteness}%`)
+describe('computeTrust', () => {
+  it('returns 0 for empty supplier', () => {
+    const empty: Supplier = { ...base, name: nullField, website: nullField, contacts: { phone: nullField, email: nullField, messenger: nullField }, certifications: nullField }
+    expect(computeTrust(empty)).toBe(0)
+  })
+
+  it('gives 20 per confidence-2 trust field', () => {
+    // name(20) + website(20) + email(10, confidence=1) = 50
+    expect(computeTrust(base)).toBe(50)
+  })
+
+  it('caps at 100', () => {
+    const rich: Supplier = {
+      ...base,
+      contacts: { phone: f2('+7 495 000-00-00'), email: f2('a@b.com'), messenger: nullField },
+      certifications: { value: ['ЕАС'], sourceUrl: 'https://test.ru', confidence: 2 },
+    }
+    // name(20)+website(20)+phone(20)+email(20)+certs(20) = 100
+    expect(computeTrust(rich)).toBe(100)
+  })
+})
