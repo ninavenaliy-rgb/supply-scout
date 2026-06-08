@@ -16,7 +16,7 @@ const KEEPALIVE_INTERVAL_MS = 15_000
 export async function POST(req: NextRequest) {
   // Rate limiting by IP
   const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
-  const { allowed, retryAfterMs } = checkRateLimit(ip)
+  const { allowed, retryAfterMs } = await checkRateLimit(ip)
   if (!allowed) {
     return Response.json(
       { error: `Слишком много запросов. Подождите ${Math.ceil(retryAfterMs / 1000)} сек.` },

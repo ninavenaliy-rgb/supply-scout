@@ -18,15 +18,24 @@ export default function LetterDialog({ supplier, query, onClose }: Props) {
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
+    const controller = new AbortController()
+
     fetch('/api/letter', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ supplier, query }),
+      signal: controller.signal,
     })
       .then((r) => r.json())
       .then((d: { letter: string }) => setLetter(d.letter))
-      .catch(() => setLetter('Ошибка генерации письма. Проверьте подключение.'))
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          setLetter('Ошибка генерации письма. Проверьте подключение.')
+        }
+      })
       .finally(() => setLoading(false))
+
+    return () => controller.abort()
   }, [supplier, query])
 
   const copyToClipboard = useCallback(async () => {

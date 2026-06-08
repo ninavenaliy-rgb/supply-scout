@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   ExternalLink, Phone, Mail,
-  Package, DollarSign, Award, Truck, Star, TrendingDown, ShieldCheck, ShieldAlert,
+  Package, DollarSign, Award, Truck, Star, TrendingDown,
 } from 'lucide-react'
 import type { Supplier, Field } from '@/lib/types'
 import LetterDialog from './LetterDialog'
@@ -86,30 +86,9 @@ interface Props {
   query: string
 }
 
-interface EgrulData {
-  found: boolean
-  active?: boolean
-  inn?: string
-  name?: string
-}
-
 export default function SupplierCard({ supplier, isShortlisted, onToggleShortlist, query }: Props) {
   const [showLetter, setShowLetter] = useState(false)
   const [showNegotiation, setShowNegotiation] = useState(false)
-  const [egrul, setEgrul] = useState<EgrulData | null>(null)
-
-  // Auto-check ЕГРЮЛ when supplier has a name
-  useEffect(() => {
-    if (!supplier.name.value) return
-    fetch('/api/egrul', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: supplier.name.value }),
-    })
-      .then(r => r.json())
-      .then((d: EgrulData) => setEgrul(d))
-      .catch(() => {})
-  }, [supplier.name.value])
 
   return (
     <>
@@ -131,13 +110,6 @@ export default function SupplierCard({ supplier, isShortlisted, onToggleShortlis
                   {supplier.recommendation && (
                     <Badge className="text-xs bg-amber-500/20 text-amber-400 border-amber-400/30">
                       <Star className="h-3 w-3 mr-1" />Рекомендован
-                    </Badge>
-                  )}
-                  {/* ЕГРЮЛ badge */}
-                  {egrul?.found && (
-                    <Badge className={`text-xs ${egrul.active ? 'bg-green-500/20 text-green-400 border-green-400/30' : 'bg-red-500/20 text-red-400 border-red-400/30'}`}>
-                      {egrul.active ? <ShieldCheck className="h-3 w-3 mr-1" /> : <ShieldAlert className="h-3 w-3 mr-1" />}
-                      {egrul.active ? `ЕГРЮЛ · ${egrul.inn}` : 'Ликвидирована'}
                     </Badge>
                   )}
                 </div>

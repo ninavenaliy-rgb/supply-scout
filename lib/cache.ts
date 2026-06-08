@@ -2,7 +2,7 @@ import { promises as fs } from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 
-const CACHE_DIR = path.join(process.cwd(), '.cache')
+const CACHE_DIR = process.env.VERCEL ? '/tmp/.cache' : path.join(process.cwd(), '.cache')
 const TTL_MS = 60 * 60 * 1000 // 1 hour
 
 async function ensureCacheDir() {
@@ -10,7 +10,7 @@ async function ensureCacheDir() {
 }
 
 function hashKey(key: string): string {
-  return crypto.createHash('md5').update(key).digest('hex')
+  return crypto.createHash('sha256').update(key).digest('hex')
 }
 
 interface CacheEntry<T> {

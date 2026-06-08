@@ -15,24 +15,25 @@ export class ExaProvider implements SearchProvider {
     this.apiKey = apiKey
   }
 
-  async searchContacts(siteName: string, siteUrl: string): Promise<SourceDoc[]> {
+  private async makeRequest(query: string, numResults: number, includeDomains?: string[], livecrawl: 'always' | 'fallback' = 'fallback'): Promise<SourceDoc[]> {
     try {
+      const body: Record<string, unknown> = {
+        query,
+        numResults,
+        contents: { text: { maxCharacters: 5000 }, livecrawl },
+        type: 'neural',
+      }
+      if (includeDomains?.length) {
+        body.includeDomains = includeDomains
+      }
+
       const response = await fetch('https://api.exa.ai/search', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': this.apiKey,
         },
-        body: JSON.stringify({
-          query: `${siteName} контакты телефон email адрес`,
-          numResults: 3,
-          includeDomains: [new URL(siteUrl).hostname],
-          contents: {
-            text: { maxCharacters: 5000 },
-            livecrawl: 'always',
-          },
-          type: 'neural',
-        }),
+        body: JSON.stringify(body),
       })
       if (!response.ok) return []
       const data = await response.json()
@@ -46,30 +47,24 @@ export class ExaProvider implements SearchProvider {
     }
   }
 
+  async searchContacts(siteName: string, siteUrl: string): Promise<SourceDoc[]> {
+    const domain = new URL(siteUrl).hostname
+    return this.makeRequest(
+      `${siteName} контакты телефон email адрес`,
+      3,
+      [domain],
+      'always'
+    )
+  }
+
   async searchPrices(siteName: string, siteUrl: string): Promise<SourceDoc[]> {
-    try {
-      const response = await fetch('https://api.exa.ai/search', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': this.apiKey,
-        },
-        body: JSON.stringify({
-          query: `${siteName} прайс цены стоимость оптом`,
-          numResults: 3,
-          includeDomains: [new URL(siteUrl).hostname],
-          contents: { text: { maxCharacters: 5000 }, livecrawl: 'always' },
-          type: 'neural',
-        }),
-      })
-      if (!response.ok) return []
-      const data = await response.json()
-      return (data.results ?? []).map((r: ExaResult) => ({
-        url: r.url, title: r.title, text: r.text ?? '',
-      }))
-    } catch {
-      return []
-    }
+    const domain = new URL(siteUrl).hostname
+    return this.makeRequest(
+      `${siteName} прайс цены стоимость оптом`,
+      3,
+      [domain],
+      'always'
+    )
   }
 
   async search(query: string): Promise<SourceDoc[]> {
@@ -79,12 +74,13 @@ export class ExaProvider implements SearchProvider {
         'Content-Type': 'application/json',
         'x-api-key': this.apiKey,
       },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({
         query,
-        numResults: 5,
+        numResults: 10,
         contents: {
           text: { maxCharacters: 8000 },
-          livecrawl: 'always',
+          livecrawl: 'fallback',
         },
         type: 'neural',
       }),

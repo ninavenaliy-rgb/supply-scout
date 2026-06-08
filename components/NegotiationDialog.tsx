@@ -18,15 +18,24 @@ export default function NegotiationDialog({ supplier, query, onClose }: Props) {
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
+    const controller = new AbortController()
+
     fetch('/api/negotiate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ supplier, query }),
+      signal: controller.signal,
     })
       .then(r => r.json())
       .then((d: { tactics: string }) => setTactics(d.tactics))
-      .catch(() => setTactics('Ошибка генерации тактики.'))
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          setTactics('Ошибка генерации тактики.')
+        }
+      })
       .finally(() => setLoading(false))
+
+    return () => controller.abort()
   }, [supplier, query])
 
   const copy = useCallback(async () => {

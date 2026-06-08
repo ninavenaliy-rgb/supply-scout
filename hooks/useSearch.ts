@@ -17,6 +17,7 @@ export interface SearchState {
 export interface SearchActions {
   search: (query: string) => Promise<void>
   reset: () => void
+  loadShared: (query: string, suppliers: import('@/lib/types').Supplier[]) => void
 }
 
 const INITIAL_STATE: SearchState = {
@@ -38,6 +39,10 @@ export function useSearch(): SearchState & SearchActions {
   const reset = useCallback(() => {
     abortRef.current?.abort()
     setState(INITIAL_STATE)
+  }, [])
+
+  const loadShared = useCallback((query: string, suppliers: import('@/lib/types').Supplier[]) => {
+    setState({ ...INITIAL_STATE, suppliers, activeQuery: query, hasSearched: true })
   }, [])
 
   const search = useCallback(async (query: string) => {
@@ -108,7 +113,7 @@ export function useSearch(): SearchState & SearchActions {
     }
   }, [])
 
-  return { ...state, search, reset }
+  return { ...state, search, reset, loadShared }
 }
 
 function applyEvent(state: SearchState, event: AgentEvent): SearchState {

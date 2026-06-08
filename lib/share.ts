@@ -24,13 +24,29 @@ export function buildShareUrl(suppliers: Supplier[], query: string): string {
   return `${window.location.origin}?share=${encoded}`
 }
 
-export function parseShareUrl(): { query: string; suppliers: Partial<Supplier>[] } | null {
+export function parseShareUrl(): { query: string; suppliers: Supplier[] } | null {
   if (typeof window === 'undefined') return null
   const params = new URLSearchParams(window.location.search)
   const share = params.get('share')
   if (!share) return null
   try {
-    return JSON.parse(decodeURIComponent(atob(share)))
+    const { q, s } = JSON.parse(decodeURIComponent(atob(share)))
+    if (!q || !Array.isArray(s)) return null
+    const f = (v: unknown) => ({ value: (v as string | null) ?? null, sourceUrl: null, confidence: v ? 1 as const : 0 as const })
+    const suppliers: Supplier[] = s.map((x: Record<string, unknown>, i: number) => ({
+      id: `shared-${i}`,
+      name: f(x.n), category: f(null), region: f(x.r),
+      website: f(x.w),
+      contacts: { phone: f(x.p), email: f(x.e), messenger: f(null) },
+      moq: f(x.m), price: f(x.pr),
+      certifications: { value: Array.isArray(x.c) ? x.c as string[] : null, sourceUrl: null, confidence: x.c ? 1 as const : 0 as const },
+      delivery: f(x.d), notes: f(null),
+      completeness: (x.cp as number) ?? 0,
+      trust: (x.t as number) ?? 0,
+      recommendation: null,
+      sources: x.src ? [{ url: x.src as string, title: String(x.n ?? '') }] : [],
+    }))
+    return { query: q, suppliers }
   } catch {
     return null
   }

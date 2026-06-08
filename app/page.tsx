@@ -10,7 +10,7 @@ import { Search, AlertCircle, Download, Share2, Bell, BellOff, Map, Clock } from
 import { useSearch } from '@/hooks/useSearch'
 import { useSearchHistory } from '@/hooks/useSearchHistory'
 import { useWatchlist } from '@/hooks/useWatchlist'
-import { buildShareUrl } from '@/lib/share'
+import { buildShareUrl, parseShareUrl } from '@/lib/share'
 import SupplierCard from '@/components/SupplierCard'
 import AgentLog from '@/components/AgentLog'
 import CompareTable from '@/components/CompareTable'
@@ -18,14 +18,6 @@ import RecommendationBlock from '@/components/RecommendationBlock'
 import WatchlistPanel from '@/components/WatchlistPanel'
 
 const SupplierMap = lazy(() => import('@/components/SupplierMap'))
-
-const QUICK_QUERIES = [
-  'упаковка для кофе, Москва',
-  'ингредиенты для выпечки, СПб',
-  'специи оптом, Краснодар',
-  'крафтовая тара, вся Россия',
-  'упаковка с ЕАС сертификатами',
-]
 
 export default function Home() {
   const [inputQuery, setInputQuery] = useState('')
@@ -38,8 +30,18 @@ export default function Home() {
   const {
     suppliers, logMessages, recommendation, error,
     isDemoMode, isLoading, hasSearched, cost, activeQuery,
-    search,
+    search, loadShared,
   } = useSearch()
+
+  // Restore state from shared URL on mount
+  useEffect(() => {
+    const shared = parseShareUrl()
+    if (shared) {
+      loadShared(shared.query, shared.suppliers)
+      setInputQuery(shared.query)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const { history, addToHistory, clearHistory } = useSearchHistory()
   const { watchlist, addWatch, removeWatch, markChecked, isWatched } = useWatchlist()
@@ -131,22 +133,14 @@ export default function Home() {
               Найти
             </Button>
           </div>
-          <div className="flex flex-wrap gap-2 mt-3">
-            {QUICK_QUERIES.map(q => (
-              <button key={q} type="button"
-                onClick={() => { setInputQuery(q); handleSearch(q) }}
-                disabled={isLoading}
-                className="text-xs text-muted-foreground hover:text-foreground border border-border/40 rounded-full px-3 py-1 hover:border-border transition-colors disabled:opacity-40 cursor-pointer">
-                {q}
-              </button>
-            ))}
-            {history.length > 0 && (
+          {history.length > 0 && (
+            <div className="flex flex-wrap gap-2 mt-3">
               <button type="button" onClick={() => setShowHistory(v => !v)}
                 className="text-xs text-muted-foreground/50 hover:text-muted-foreground border border-border/30 rounded-full px-3 py-1 transition-colors flex items-center gap-1">
                 <Clock className="h-3 w-3" />История
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Search history dropdown */}
           {showHistory && history.length > 0 && (

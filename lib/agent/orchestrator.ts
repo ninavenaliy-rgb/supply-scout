@@ -7,6 +7,8 @@ import { computeCompleteness, computeTrust } from '../types'
 import type { SourceDoc } from '../providers/search'
 import { createSearchProvider } from '../providers/factory'
 import { ExaProvider } from '../providers/exa'
+import { FirecrawlProvider } from '../providers/firecrawl'
+import { search2Gis } from '../providers/2gis'
 import { cacheGet, cacheSet } from '../cache'
 import { estimateCost } from '../cost'
 
@@ -28,47 +30,29 @@ class CostAccumulator {
   }
 }
 
-async function understand(query: string, acc: CostAccumulator) {
-  const result = await generateText({
-    model: SONNET,
-    output: Output.object({
-      schema: z.object({
-        category: z.string().describe('Категория товара/услуги'),
-        region: z.string().describe('Регион поиска (город/регион РФ или "вся Россия")'),
-        requirements: z.array(z.string()).describe('Список требований'),
-      }),
-    }),
-    prompt: `Проанализируй запрос на поиск поставщика и извлеки структурированные данные.
-Запрос: "${query}"
-Отвечай на русском языке.`,
-  })
-  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'sonnet')
-  return result.output
+const CITY_ALIASES: Record<string, string> = {
+  'екб': 'Екатеринбург', 'мск': 'Москва', 'спб': 'Санкт-Петербург',
+  'нн': 'Нижний Новгород', 'нск': 'Новосибирск', 'крд': 'Краснодар',
+  'рнд': 'Ростов-на-Дону', 'кзн': 'Казань', 'смр': 'Самара',
+  'чел': 'Челябинск', 'омск': 'Омск', 'пермь': 'Пермь',
+  'волг': 'Волгоград', 'тюм': 'Тюмень', 'хбр': 'Хабаровск',
+  'влд': 'Владивосток', 'крс': 'Красноярск', 'ирк': 'Иркутск',
 }
 
-async function expand(category: string, region: string, requirements: string[], acc: CostAccumulator): Promise<string[]> {
-  const result = await generateText({
-    model: HAIKU,
-    output: Output.object({
-      schema: z.object({
-        queries: z.array(z.string()).min(4).max(6),
-      }),
-    }),
-    prompt: `Создай 6 поисковых запросов для поиска поставщиков в России.
-Категория: ${category}
-Регион: ${region}
-Требования: ${requirements.join(', ')}
+function expandCityAliases(query: string): string {
+  return query.split(' ').map(word => CITY_ALIASES[word.toLowerCase()] ?? word).join(' ')
+}
 
-Обязательно включи:
-- 2 запроса для общего поиска (оптовые поставщики, производители)
-- 2 запроса с ценами: "[категория] прайс-лист цены оптом [регион]", "[категория] цена за кг/шт оптом"
-- 1 запрос на каталог: "[категория] каталог продукции купить оптом"
-- 1 запрос с конкретными ценовыми ориентирами
-
-Все запросы на русском языке.`,
-  })
-  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'haiku')
-  return result.output.queries
+function buildQueries(query: string): string[] {
+  const q = expandCityAliases(query)
+  return [
+    `${q} поставщик оптом`,
+    `${q} производитель оптовая продажа`,
+    `${q} прайс-лист цены оптом купить`,
+    `${q} поставщик контакты телефон email`,
+    `${q} завод фабрика производство оптом`,
+    `${q} дистрибьютор дилер купить оптом`,
+  ]
 }
 
 async function searchDocs(queries: string[], emit: Emit): Promise<SourceDoc[]> {
@@ -122,6 +106,7 @@ const CertFieldZ = z.object({
 })
 
 const ExtractionSchema = z.object({
+  relevant: z.boolean().describe('true — страница о поставщике/производителе нужного товара или услуги из запроса. false — другой товар, нерелевантный сайт, статья, маркетплейс без конкретного поставщика.'),
   name: FieldZ,
   category: FieldZ,
   region: FieldZ,
@@ -135,31 +120,46 @@ const ExtractionSchema = z.object({
   notes: FieldZ,
 })
 
-async function extractFromDoc(doc: SourceDoc, emit: Emit, acc: CostAccumulator): Promise<Supplier | null> {
+async function extractFromDoc(doc: SourceDoc, query: string, emit: Emit, acc: CostAccumulator): Promise<Supplier | null> {
   emit({ type: 'status', message: `🔬 Извлекаю: ${doc.title.slice(0, 60)}` })
   try {
+    let text = doc.text
+    const firecrawlKey = process.env.FIRECRAWL_API_KEY
+    if (firecrawlKey) {
+      try {
+        const fc = new FirecrawlProvider(firecrawlKey)
+        const deeper = await fc.scrape(doc.url)
+        if (deeper.length > text.length) text = deeper
+      } catch { /* non-fatal */ }
+    }
+
     const result = await generateText({
       model: HAIKU,
       output: Output.object({ schema: ExtractionSchema }),
-      prompt: `Извлеки данные о поставщике строго из переданного текста страницы. Для каждого поля верни { value, sourceUrl, confidence }. Ставь value: null, если факт не присутствует явно или косвенно — ничего не додумывай. confidence: 2 — факт прямо на странице, 1 — выводится косвенно, 0 — нет данных. sourceUrl всегда равен URL переданной страницы.
+      prompt: `Ищем поставщика для запроса: "${query}".
+
+ВАЖНО: Если страница не связана с этим запросом (другой товар, нерелевантный сайт) — верни name.value: null и остальные поля тоже null.
+
+Извлеки данные о поставщике строго из переданного текста. Для каждого поля верни { value, sourceUrl, confidence }. Ставь value: null, если факт не присутствует явно — ничего не додумывай. confidence: 2 — факт прямо на странице, 1 — косвенно, 0 — нет данных. sourceUrl всегда равен URL страницы.
 
 Контакты: ищи телефоны (+7, 8, (495) и т.п.), email (содержат @), мессенджеры (WhatsApp, Telegram).
 
-Цена (поле price): ищи ЛЮБОЕ упоминание стоимости — "от X руб", "X руб/кг", "X руб/шт", "X ₽", диапазоны "X-Y руб", "цена по запросу", "оптовая цена от X", "стоимость уточняйте". Если написано "цена по запросу" или "уточните цену" — это тоже значение, верни его. Не возвращай null если есть хоть намёк на стоимость.
+Цена (поле price): ищи ЛЮБОЕ упоминание стоимости — "от X руб", "X руб/кг", "цена по запросу", диапазоны. Не возвращай null если есть хоть намёк на стоимость.
 
 URL: ${doc.url}
 Заголовок: ${doc.title}
 
 Текст:
-${doc.text.slice(0, 6000)}`,
+${text.slice(0, 12000)}`,
     })
     acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'haiku')
+
+    const output = result.output
+    if (!output.relevant) return null
 
     // Sanitize: model sometimes returns the string "null" instead of actual null
     const sanitize = (f: { value: string | null; sourceUrl: string | null; confidence: 0|1|2 }) =>
       f.value === 'null' || f.value === '' ? { ...f, value: null, confidence: 0 as const } : f
-
-    const output = result.output
     const supplier: Supplier = {
       id: uuidv4(),
       name: sanitize(output.name),
@@ -354,7 +354,7 @@ async function buildRecommendation(
   }))
 
   const result = await generateText({
-    model: SONNET,
+    model: HAIKU,
     prompt: `Ты — эксперт по закупкам в пищевой промышленности России.
 
 Запрос: "${query}"
@@ -365,7 +365,7 @@ ${JSON.stringify(top, null, 2)}
 Дай рекомендацию: к кому обратиться первым и почему (3-5 предложений, на русском).
 Учти сертификаты, МОЗ, регион, полноту данных.`,
   })
-  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'sonnet')
+  acc.add(result.usage?.inputTokens ?? 0, result.usage?.outputTokens ?? 0, 'haiku')
 
   const suppliersWithRecs = suppliers.map((s, i) => ({
     ...s,
@@ -380,51 +380,69 @@ export async function runAgent(query: string, emit: Emit): Promise<void> {
   const acc = new CostAccumulator()
 
   try {
-    const { category, region, requirements } = await understand(query, acc)
-    emit({ type: 'status', message: `📋 Категория: ${category} · Регион: ${region}` })
+    const queries = buildQueries(query)
+    emit({ type: 'status', message: `🔍 Ищу по ${queries.length} запросам...` })
 
-    emit({ type: 'status', message: '🔄 Генерирую поисковые запросы...' })
-    const queries = await expand(category, region, requirements, acc)
-    emit({ type: 'status', message: `📝 ${queries.length} запросов сформировано` })
+    // Run Exa + 2GIS in parallel
+    const twogisKey = process.env.TWOGIS_API_KEY
+    const [docs, twogisSuppliers] = await Promise.all([
+      searchDocs(queries, emit),
+      twogisKey
+        ? search2Gis(expandCityAliases(query), twogisKey).then(ss => {
+            if (ss.length) emit({ type: 'status', message: `🗺️ 2ГИС: найдено ${ss.length} компаний` })
+            return ss
+          })
+        : Promise.resolve([] as Supplier[]),
+    ])
 
-    const docs = await searchDocs(queries, emit)
+    // Emit 2GIS suppliers immediately — no LLM needed
+    const allValid: Supplier[] = [...twogisSuppliers]
+    for (const s of twogisSuppliers) emit({ type: 'supplier', supplier: s })
 
-    if (docs.length === 0) {
+    if (docs.length === 0 && twogisSuppliers.length === 0) {
       emit({ type: 'error', message: 'Источники не найдены. Попробуйте переформулировать запрос.' })
       return
     }
 
-    emit({ type: 'status', message: `🔬 Извлекаю данные из ${Math.min(docs.length, 6)} источников...` })
-    const extracted = await Promise.all(docs.slice(0, 6).map((doc) => extractFromDoc(doc, emit, acc)))
-    const valid = extracted.filter((s): s is Supplier => s !== null && s.name.value !== null)
+    // Dedupe by domain before extraction to maximise supplier diversity
+    const seenDomains = new Set<string>()
+    const uniqueDocs = docs.filter((doc) => {
+      try {
+        const domain = new URL(doc.url).hostname
+        if (seenDomains.has(domain)) return false
+        seenDomains.add(domain)
+        return true
+      } catch { return true }
+    }).slice(0, 15)
 
-    if (valid.length === 0) {
+    if (uniqueDocs.length > 0) {
+      emit({ type: 'status', message: `🔬 Извлекаю данные из ${uniqueDocs.length} источников...` })
+    }
+
+    // Stream each supplier card as soon as it's ready
+    await Promise.all(uniqueDocs.map(async (doc) => {
+      const s = await extractFromDoc(doc, query, emit, acc)
+      if (!s || !s.name.value) return
+      allValid.push(s)
+      const scored = { ...s, completeness: computeCompleteness(s), trust: computeTrust(s) }
+      emit({ type: 'supplier', supplier: scored })
+    }))
+
+    if (allValid.length === 0) {
       emit({ type: 'error', message: 'Не удалось извлечь данные о поставщиках.' })
       return
     }
 
-    emit({ type: 'status', message: '🔗 Дедупликация и объединение...' })
-    const deduped = dedupe(valid)
+    const scored = scoreSuppliers(dedupe(allValid))
 
-    emit({ type: 'status', message: '📞 Обогащаю контактные данные...' })
-    const withContacts = await Promise.all(deduped.map(s => enrichContacts(s, emit)))
-
-    emit({ type: 'status', message: '💰 Ищу цены...' })
-    const enriched = await Promise.all(withContacts.map(s => enrichPrice(s, emit)))
-
-    const scored = scoreSuppliers(enriched)
-
-    const { recommendation, suppliersWithRecs } = await buildRecommendation(scored, query, emit, acc)
-
-    for (const supplier of suppliersWithRecs) {
-      emit({ type: 'supplier', supplier })
-    }
+    // Build recommendation after suppliers are already visible
+    const { recommendation } = await buildRecommendation(scored, query, emit, acc)
 
     emit({ type: 'recommendation', text: recommendation })
     emit({ type: 'cost', tokens: acc.inputTokens + acc.outputTokens, estimatedUsd: acc.usd })
     emit({
       type: 'status',
-      message: `✅ Готово — найдено ${suppliersWithRecs.length} поставщик${suppliersWithRecs.length === 1 ? '' : 'а'} · ~$${acc.usd.toFixed(4)}`,
+      message: `✅ Готово — найдено ${scored.length} поставщик${scored.length === 1 ? '' : 'а'} · ~$${acc.usd.toFixed(4)}`,
     })
     emit({ type: 'done' })
   } catch (err) {
